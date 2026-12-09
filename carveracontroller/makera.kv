@@ -1124,6 +1124,14 @@
             root.select('')
             app.root.config_popup.open()
     MenuButton:
+        icon: 'data/WIFI.png'
+        icon_size: 24
+        small_icon: True
+        tooltip_txt: tr._('Web Mode')
+        on_release:
+            root.select('')
+            app.root.open_web_status_popup()
+    MenuButton:
         icon: 'data/open_iconic_UI/oi--bug.png'
         icon_size: 24
         tooltip_image: 'data/open_iconic_UI/oi--bug.png'
@@ -3105,6 +3113,17 @@
                                                     state: app.jog_pendant_enable
                                                     height: '35dp'
                                                     on_release: app.root.toggle_pendant_jog_control()
+                                BoxLayout:
+                                    orientation: 'horizontal'
+                                    padding: ['6dp', '2dp', '6dp', '4dp']
+                                    size_hint_y: None
+                                    height: '40dp'
+                                    Button:
+                                        id: web_mode_btn
+                                        text: app.web_status_text
+                                        height: '34dp'
+                                        color: app.theme.accent_text if app.web_active else app.theme.text
+                                        on_release: app.root.open_web_status_popup()
 
                             FloatLayout:
                                 id: az_jog_pad

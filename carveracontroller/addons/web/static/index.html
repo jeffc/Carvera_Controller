@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Carvera Controller — Web Mode</title>
+  <link rel="icon" type="image/png" href="/assets/data/icon.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app-shell">
+    <header id="topbar" aria-label="Machine Status and Controls"></header>
+
+    <nav id="view-tabs" aria-label="Workspace Views">
+      <button type="button" class="view-tab active" data-view="control">Control</button>
+      <button type="button" class="view-tab" data-view="viewer">3D Toolpath</button>
+      <button type="button" class="view-tab" data-view="gcode">G-Code &amp; MDI</button>
+      <div class="view-tabs-spacer"></div>
+      <div id="ws-link-pill" class="link-pill disconnected" title="WebSocket link status">
+        <span class="link-dot"></span>
+        <span class="link-text">Connecting...</span>
+      </div>
+      <button type="button" id="view-only-pill" class="view-only-pill hidden" title="Toggle View-Only safety lock">
+        View Only
+      </button>
+    </nav>
+
+    <main id="workspace">
+      <section id="view-control" class="workspace-view active"></section>
+      <section id="view-viewer" class="workspace-view"></section>
+      <section id="view-gcode" class="workspace-view"></section>
+    </main>
+
+    <footer id="bottombar" aria-label="Job and Safety Controls"></footer>
+  </div>
+
+  <!-- Popover anchor for Top Bar dropdown menus -->
+  <div id="popover-backdrop" class="hidden"></div>
+  <div id="popover-root" class="popover hidden" role="dialog"></div>
+
+  <!-- Stacked Modals (Probing, Files, Config & Run, WCS, Diagnostics, Safety Prompts, Auth) -->
+  <div id="modal-root"></div>
+  <div id="safety-modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

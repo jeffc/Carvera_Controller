@@ -201,6 +201,8 @@ class Controller:
         # blocks a new $J -c until the previous jog has stopped, or the stop
         # request is older than CONTINUOUS_JOG_STOP_TIMEOUT.
         self._continuous_jog_stop_requested_at = 0.0
+        # Optional callback invoked alongside wcs_popup_callback for live Web Mode updates.
+        self.wcs_web_callback = None
 
     @property
     def protocol_ready(self):
@@ -2462,3 +2464,5 @@ class Controller:
         # Send the parsed data to the WCS Settings popup if it's open
         if hasattr(self, "wcs_popup_callback") and self.wcs_popup_callback:
             self.wcs_popup_callback(wcs_data)
+        if hasattr(self, "wcs_web_callback") and self.wcs_web_callback:
+            self.wcs_web_callback(wcs_data)

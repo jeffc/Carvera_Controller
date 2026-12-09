@@ -3142,6 +3142,10 @@ class Makera(RelativeLayout):
         self.load_gcode_viewer_config()
         self.load_file_browser_config()
         self.load_pendant_config()
+        self.load_web_config()
+        self._upload_target_remote_dir = None
+        self.web_service = None
+        self.web_status_popup = None
         self.shortcut_manager = ShortcutManager(self)
         self.shortcut_manager.install()
 
@@ -3185,6 +3189,9 @@ class Makera(RelativeLayout):
         # Setup pendant
         self.refresh_pendant_settings()
         self.setup_pendant()
+
+        # Setup embedded Web Mode pendant service
+        self.setup_web_service()
 
         if Config.has_option("carvera", "tooltip_delay"):
             delay_value = Config.getfloat("carvera", "tooltip_delay")
@@ -3313,6 +3320,12 @@ class Makera(RelativeLayout):
             self.pendant.close()
         except Exception as e:
             logger.error(f"Error closing pendant: {e}")
+
+        try:
+            if getattr(self, "web_service", None) is not None:
+                self.web_service.stop()
+        except Exception as e:
+            logger.error(f"Error closing Web Mode server: {e}")
 
         try:
             if getattr(self, "controller", None) is not None:
@@ -3446,6 +3459,209 @@ class Makera(RelativeLayout):
 
         SettingPendantSelector.pendant_types_map = pendant_types_map
         self.config_popup.settings_panel.add_json_panel(tr._("Pendant"), Config, data=json.dumps(pendant_config))
+
+    def load_web_config(self):
+        """Register the Web Mode settings panel and seed Config defaults."""
+        config_def_file = os.path.join(os.path.dirname(__file__), "web_config.json")
+        try:
+            with open(config_def_file) as file:
+                web_config_definition = json.load(file)
+        except Exception as e:
+            logger.error(f"Failed to load web_config.json: {e}")
+            return
+        web_config = []
+        for setting in web_config_definition:
+            if "default" in setting:
+                Config.setdefault(setting["section"], setting["key"], setting["default"])
+                setting.pop("default", None)
+            web_config.append(setting)
+        self.config_popup.settings_panel.add_json_panel(tr._("Web"), Config, data=json.dumps(web_config))
+
+    def _build_web_config(self, force_enabled=None):
+        """Build WebConfig from persisted Config values plus any CLI overrides."""
+        from carveracontroller.addons.web import WebConfig, get_cli_overrides
+
+        cli = get_cli_overrides()
+        raw_enabled = Config.get("carvera", "web_enabled", fallback="0")
+        enabled = str(raw_enabled).strip().lower() in ("1", "true", "yes")
+        if cli.get("enabled") is not None:
+            enabled = bool(cli["enabled"])
+        if force_enabled is not None:
+            enabled = bool(force_enabled)
+
+        host = str(Config.get("carvera", "web_host", fallback="0.0.0.0") or "0.0.0.0").strip()
+        if cli.get("host"):
+            host = str(cli["host"]).strip()
+
+        raw_port = Config.get("carvera", "web_port", fallback="8080")
+        try:
+            port = int(float(raw_port))
+        except (TypeError, ValueError):
+            port = 8080
+        if cli.get("port") is not None:
+            port = int(cli["port"])
+        port = max(1, min(65535, port))
+
+        pin = str(Config.get("carvera", "web_pin", fallback="") or "").strip()
+        local_enabled = str(Config.get("carvera", "web_local_files_enabled", fallback="0")).strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        local_root = str(Config.get("carvera", "web_local_files_root", fallback="") or "").strip()
+
+        return WebConfig(
+            enabled=enabled,
+            host=host,
+            port=port,
+            pin=pin,
+            local_files_enabled=local_enabled,
+            local_files_root=local_root,
+        )
+
+    def setup_web_service(self):
+        """Instantiate MakeraSessionAdapter + WebService and auto-start if configured."""
+        from carveracontroller.addons.web import WebService
+        from carveracontroller.addons.web.session import MakeraSessionAdapter
+
+        cfg = self._build_web_config()
+        if self.web_service is None:
+            adapter = MakeraSessionAdapter(self)
+            self.web_service = WebService(
+                adapter,
+                cfg,
+                on_status_change=lambda: Clock.schedule_once(lambda _dt: self._update_web_status_ui(), 0),
+            )
+        if not getattr(self, "_web_progress_bound", False) and getattr(self, "progress_popup", None) is not None:
+            self._web_progress_bound = True
+            self.progress_popup.bind(
+                on_dismiss=self._on_web_progress_dismiss,
+                progress_text=self._on_web_progress_update,
+                progress_value=self._on_web_progress_update,
+            )
+        if cfg.enabled:
+            try:
+                self.web_service.start()
+            except Exception as e:
+                logger.error(f"Failed to start Web Mode server: {e}")
+        self._update_web_status_ui()
+
+    def _on_web_progress_dismiss(self, *_args):
+        """Ensure any open Web Mode transfer overlay closes whenever desktop progress_popup dismisses."""
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_transfer_progress(False)
+
+    def _on_web_progress_update(self, *_args):
+        """Mirror direct desktop progress_popup text/value changes while the popup is open."""
+        popup = getattr(self, "progress_popup", None)
+        if getattr(self, "web_service", None) is None or popup is None or not getattr(popup, "_is_open", False):
+            return
+        btn_cancel = getattr(popup, "btn_cancel", None)
+        cancelable = not bool(getattr(btn_cancel, "disabled", True))
+        self.web_service.session.on_transfer_progress(
+            True,
+            text=popup.progress_text,
+            percent=popup.progress_value,
+            cancelable=cancelable,
+        )
+
+    def reconfigure_web_service(self):
+        """Apply updated Web Mode Config settings live without unnecessary restarts."""
+        if self.web_service is None:
+            self.setup_web_service()
+            return
+        cfg = self._build_web_config()
+        try:
+            self.web_service.reconfigure(cfg)
+        except Exception as e:
+            logger.error(f"Failed to reconfigure Web Mode server: {e}")
+        self._update_web_status_ui()
+
+    def _sync_web_enabled_setting(self, enabled):
+        """Persist web_enabled toggle cleanly and keep the Settings panel widget synced."""
+        val = "1" if enabled else "0"
+        config_write_one("carvera", "web_enabled", val)
+        if getattr(self, "config_popup", None) is not None:
+            for widget in self.config_popup._all_setting_items():
+                if widget.section == "carvera" and widget.key == "web_enabled":
+                    widget.value = val
+
+    def toggle_web_service(self):
+        """Start or stop Web Mode cleanly from WebStatusPopup."""
+        if self.web_service is None:
+            self.setup_web_service()
+
+        should_enable = not self.web_service.is_running
+        # Clear any one-shot --web CLI flag suppression on explicit user toggle
+        from carveracontroller.addons.web import set_cli_overrides
+
+        set_cli_overrides(enabled=None)
+        cfg = self._build_web_config(force_enabled=should_enable)
+        try:
+            self.web_service.reconfigure(cfg)
+            self._sync_web_enabled_setting(self.web_service.is_running)
+        except Exception as e:
+            logger.error(f"Failed to toggle Web Mode: {e}")
+            self._sync_web_enabled_setting(False)
+        self._update_web_status_ui()
+
+    def _get_web_status_payload(self):
+        if self.web_service is None:
+            return {"running": False, "url": "", "qr_url": "", "pin_required": False, "clients": 0, "error": ""}
+        running = self.web_service.is_running
+        return {
+            "running": running,
+            "url": self.web_service.primary_url if running else "",
+            "qr_url": self.web_service.primary_qr_url if running else "",
+            "pin_required": self.web_service.config.pin_required,
+            "clients": self.web_service.client_count,
+            "error": self.web_service.last_error,
+        }
+
+    def _open_web_settings_tab(self):
+        """Open Settings directly on the Web Mode configuration tab."""
+        self.config_popup.open()
+        settings = getattr(self.config_popup, "settings_panel", None)
+        interface = getattr(settings, "interface", None) if settings is not None else None
+        content = getattr(interface, "content", None) if interface is not None else None
+        menu = getattr(interface, "menu", None) if interface is not None else None
+        if content is not None:
+            target_title = tr._("Web")
+            for uid, panel in content.panels.items():
+                if getattr(panel, "title", "") == target_title:
+                    content.current_uid = uid
+                    if menu is not None:
+                        menu.selected_uid = uid
+                    break
+
+    def open_web_status_popup(self):
+        """Open the desktop QR / LAN URL status popup for Web Mode."""
+        if self.web_status_popup is None:
+            from carveracontroller.addons.web.kivy_ui import WebStatusPopup
+
+            self.web_status_popup = WebStatusPopup(
+                get_status=self._get_web_status_payload,
+                on_toggle=self.toggle_web_service,
+                on_open_settings=self._open_web_settings_tab,
+            )
+        self.web_status_popup.open()
+
+    def _update_web_status_ui(self):
+        app = App.get_running_app()
+        if app is not None and self.web_service is not None:
+            if self.web_service.is_running:
+                app.web_active = True
+                clients = self.web_service.client_count
+                app.web_status_text = (
+                    f"{tr._('Web')}: :{self.web_service.bound_port} ({clients})"
+                    if clients > 0
+                    else f"{tr._('Web')}: :{self.web_service.bound_port}"
+                )
+            else:
+                app.web_active = False
+                app.web_status_text = tr._("Web Mode: Off")
+        if self.web_status_popup is not None and self.web_status_popup.parent:
+            self.web_status_popup.refresh()
 
     def _update_macro_button_text(self):
         for macro_config_key in ["touch_macro_1", "touch_macro_2", "touch_macro_3"]:
@@ -4762,8 +4978,9 @@ class Makera(RelativeLayout):
                 Clock.schedule_once(self.updateStatus, 0)
                 self.controller.posUpdate = False
 
-            # change diagnose status
-            self.controller.diagnosing = self.diagnose_popup.showing
+            # change diagnose status (enabled if either desktop Diagnostics or any Web client is viewing)
+            web_diag = bool(getattr(self, "web_service", None) and self.web_service.has_diagnose_subscribers)
+            self.controller.diagnosing = self.diagnose_popup.showing or web_diag
             # update diagnose if needed
             if self.controller.diagnoseUpdate:
                 Clock.schedule_once(self.updateDiagnose, 0)
@@ -5234,6 +5451,8 @@ class Makera(RelativeLayout):
         app.selected_local_filename = local_cached_file_path
         app.selected_remote_filename = remote_path
 
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_gcode_loaded()
         Clock.schedule_once(partial(self._select_file_ui_update, remote_path, local_cached_file_path), 0)
 
     def _select_file_ui_update(self, remote_path, local_cached_file_path, *args):
@@ -6323,11 +6542,15 @@ class Makera(RelativeLayout):
                 report_failure = not superseded
             if report_failure:
                 if self.controller.loadERR:
-                    Clock.schedule_once(partial(self.loadError, tr._("Error loading dir") + " '%s'!" % (sent_path,)), 0)
+                    err_msg = tr._("Error loading dir") + " '%s'!" % (sent_path,)
+                    if getattr(self, "web_service", None) is not None:
+                        self.web_service.session.on_remote_dir_error(sent_path, err_msg)
+                    Clock.schedule_once(partial(self.loadError, err_msg), 0)
                 elif timed_out:
-                    Clock.schedule_once(
-                        partial(self.loadError, tr._("Timeout loading dir") + " '%s'!" % (sent_path,)), 0
-                    )
+                    err_msg = tr._("Timeout loading dir") + " '%s'!" % (sent_path,)
+                    if getattr(self, "web_service", None) is not None:
+                        self.web_service.session.on_remote_dir_error(sent_path, err_msg)
+                    Clock.schedule_once(partial(self.loadError, err_msg), 0)
             self.controller.loadEOF = False
             self.controller.loadERR = False
             self.process_loaded_dir(sent_path)
@@ -6964,10 +7187,11 @@ class Makera(RelativeLayout):
         if path:
             self._remove_path_quietly(path)
 
-    def uploadLocalFile(self, filepath, callback=None, firmware=None):
+    def uploadLocalFile(self, filepath, callback=None, firmware=None, target_remote_dir=None):
         if firmware is None:
             firmware = bool(self.file_popup.firmware_mode)
         self._uploading_firmware = bool(firmware)
+        self._upload_target_remote_dir = target_remote_dir
         self.controller.sendNUM = SEND_FILE
         self.uploading_file = filepath
         self.original_upload_filepath = filepath  # Store original path for recent directory tracking
@@ -6980,6 +7204,8 @@ class Makera(RelativeLayout):
     # -----------------------------------------------------------------------
     def doUpload(self, callback):
         firmware = bool(self._uploading_firmware)
+        upload_target_dir = getattr(self, "_upload_target_remote_dir", None) or self.file_popup.machine_dir
+        self._upload_target_remote_dir = None
         upload_result = None
         local_path = self.uploading_file
         try:
@@ -6997,7 +7223,7 @@ class Makera(RelativeLayout):
             self._uploading_firmware = False
             self._fail_batch_transfer()
             return
-        remotename = os.path.join(self.file_popup.machine_dir, os.path.basename(os.path.normpath(self.uploading_file)))
+        remotename = os.path.join(upload_target_dir, os.path.basename(os.path.normpath(self.uploading_file)))
         if firmware:
             remotename = self._firmware_plan(self.uploading_file).remote_path
         displayname = self.uploading_file
@@ -7059,9 +7285,7 @@ class Makera(RelativeLayout):
             )
         else:
             # copy file to application directory if needed
-            remote_path = os.path.join(
-                self.file_popup.machine_dir, os.path.basename(os.path.normpath(self.uploading_file))
-            )
+            remote_path = os.path.join(upload_target_dir, os.path.basename(os.path.normpath(self.uploading_file)))
             remote_post_path = remote_path.replace("/sd/", "").replace("\\sd\\", "")
             local_path = os.path.join(self.temp_dir, remote_post_path)
             if self.uploading_file != local_path and not firmware:
@@ -7189,6 +7413,8 @@ class Makera(RelativeLayout):
     def fill_remote_dir(self, file_list, listed_path=None, *args):
         listed_path = listed_path or None
         self.file_popup.apply_machine_listing(file_list, listed_path=listed_path)
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_remote_dir_loaded(listed_path, file_list)
         callback = self.fill_remote_dir_callback
         callback_path = self.fill_remote_dir_callback_path
         if callback and machine_listing_callback_matches(listed_path, callback_path):
@@ -7202,6 +7428,8 @@ class Makera(RelativeLayout):
             self._abort_config_backup()
         # close progress popups
         self.progress_popup.dismiss()
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_transfer_progress(False)
         # show message popup
         self.message_popup.lb_content.text = error_msg
         self.message_popup.open()
@@ -7221,6 +7449,10 @@ class Makera(RelativeLayout):
         else:
             self.progress_popup.btn_cancel.disabled = True
         self.progress_popup.open()
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_transfer_progress(
+                True, kind="transfer", text=text, percent=0.0, cancelable=bool(cancel_func)
+            )
 
     def _start_decompress_wait(self, displayname, *args):
         # The machine reports decompress progress before "upload success", so a small file can be
@@ -7238,6 +7470,8 @@ class Makera(RelativeLayout):
         if epoch != getattr(self, "_progress_epoch", None):
             return
         self.progress_popup.dismiss()
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_transfer_progress(False)
 
     # --------------------------------------------------------------`---------
     def progressUpdate(self, value, progress_text, button_disabled, *args):
@@ -7254,6 +7488,13 @@ class Makera(RelativeLayout):
             self.progress_popup.progress_text = progress_text
         self.progress_popup.btn_cancel.disabled = button_disabled
         self.progress_popup.progress_value = value
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_transfer_progress(
+                True,
+                text=progress_text if progress_text != "" else None,
+                percent=value,
+                cancelable=not bool(button_disabled),
+            )
 
     def _begin_batch_progress(self, kind, files):
         """Open the batch popup. files is (path, size_in_bytes)."""
@@ -7410,6 +7651,8 @@ class Makera(RelativeLayout):
     # --------------------------------------------------------------`---------
     def progressFinish(self, *args):
         self.progress_popup.dismiss()
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_transfer_progress(False)
 
     # --------------------------------------------------------------`---------
     def _on_time_estimate_progress(self, state, percent):
@@ -8754,6 +8997,8 @@ class Makera(RelativeLayout):
     @mainthread
     def _append_to_mdi(self, entries, log_to_mdi_data=False, scroll_to_bottom=False):
         self.manual_rv.data.extend([self._format_mdi_entry(entry) for entry in entries])
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.record_mdi_entries(entries)
         if log_to_mdi_data:
             App.get_running_app().mdi_data.extend(entries)
         if scroll_to_bottom:
@@ -9440,6 +9685,9 @@ class Makera(RelativeLayout):
         if pendant_changed:
             self.pendant.close()
             self.setup_pendant()
+
+        if any(k.startswith("web_") for k in self.controller_setting_change_list):
+            self.reconfigure_web_service()
 
         self._update_macro_button_text()
 
@@ -10256,6 +10504,8 @@ class Makera(RelativeLayout):
             self.file_popup.dismiss()
         if not getattr(self.gcode_viewer, "line_times_job_show_progress", False):
             self.progress_popup.dismiss()
+            if getattr(self, "web_service", None) is not None:
+                self.web_service.session.on_transfer_progress(False)
 
         self.heartbeat_time = time.time()
         self.file_just_loaded = True
@@ -10263,6 +10513,8 @@ class Makera(RelativeLayout):
         self.updateStatus()
         self.loading_file = False
         self._apply_tool_change_markers()
+        if getattr(self, "web_service", None) is not None:
+            self.web_service.session.on_gcode_loaded()
 
         # Scroll to top of program that we just loaded
         self.gcode_rv.scroll_y = 1
@@ -10627,6 +10879,11 @@ class Makera(RelativeLayout):
 
     def stop_run(self):
         self.stop.set()
+        try:
+            if getattr(self, "web_service", None) is not None:
+                self.web_service.stop()
+        except Exception as e:
+            logger.error(f"Error stopping Web Mode server: {e}")
         if hasattr(self, "controller") and self.controller:
             self.controller.stop.set()
             # Cancel any ongoing reconnection attempts
@@ -10685,6 +10942,8 @@ class MakeraApp(App):
     jog_keyboard_enable = StringProperty("normal")
     jog_pendant_enable = StringProperty("normal")
     jog_pendant_text = StringProperty(tr._("No Pendant"))
+    web_status_text = StringProperty(tr._("Web Mode: Off"))
+    web_active = BooleanProperty(False)
     # [left, top, right, bottom] in pixels — populated on iOS from
     # UIWindow.safeAreaInsets (see _update_safe_area_padding).
     safe_area_padding = ListProperty([0, 0, 0, 0])
@@ -10853,6 +11112,7 @@ SETTINGS_DEFINITION_FILES = (
     "gcode_viewer_config.json",
     os.path.join("ui", "file_browser", "config.json"),
     "pendant_config.json",
+    "web_config.json",
 )
 
 # Bool settings whose code checks for "1", so a stored "true" has always behaved as off.

@@ -1,0 +1,50 @@
+[
+    {
+        "type": "bool",
+        "title": "Enable Web Mode",
+        "desc": "Expose machine status and controls over the local network via an embedded web server (disabled by default)",
+        "section": "carvera",
+        "key": "web_enabled",
+        "default": "0"
+    },
+    {
+        "type": "string",
+        "title": "Web Bind Host",
+        "desc": "Network interface IP to bind (0.0.0.0 listens on all LAN interfaces; 127.0.0.1 restricts to this computer only)",
+        "section": "carvera",
+        "key": "web_host",
+        "default": "0.0.0.0"
+    },
+    {
+        "type": "numeric",
+        "title": "Web Port",
+        "desc": "TCP port for the embedded HTTP and WebSocket server",
+        "section": "carvera",
+        "key": "web_port",
+        "default": 8080
+    },
+    {
+        "type": "string",
+        "title": "Web Access PIN (Optional)",
+        "desc": "Leave blank for open LAN access, or enter a PIN/passcode to require login on browsers (QR code embeds one-tap login)",
+        "section": "carvera",
+        "key": "web_pin",
+        "default": ""
+    },
+    {
+        "type": "bool",
+        "title": "Allow Workstation Local File Browsing",
+        "desc": "Allow web clients to browse and upload G-code files from the workstation folder specified below (off by default)",
+        "section": "carvera",
+        "key": "web_local_files_enabled",
+        "default": "0"
+    },
+    {
+        "type": "path",
+        "title": "Workstation Local Files Root Folder",
+        "desc": "Jailed workstation folder exposed to web clients when workstation local file browsing is enabled",
+        "section": "carvera",
+        "key": "web_local_files_root",
+        "default": ""
+    }
+]
